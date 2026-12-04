@@ -1,3 +1,7 @@
+# v1.4.1 Changelog
+
+- No functional changes. The module author is now Tsukiinome, and the tag, source code and release zip are built from the same commit.
+
 # v1.4.0 Changelog
 
 Fixes

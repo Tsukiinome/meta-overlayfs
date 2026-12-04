@@ -1,6 +1,6 @@
 [package]
 name = "meta-overlayfs"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2024"
 authors = ["KernelSU Developers", "Tsukiinome"]
 description = "An implementation of a metamodule using OverlayFS for KernelSU"
