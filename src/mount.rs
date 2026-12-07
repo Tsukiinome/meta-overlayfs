@@ -5,10 +5,46 @@ use anyhow::{Context, Result, bail};
 use log::{info, warn};
 use std::path::{Path, PathBuf};
 
-use procfs::process::Process;
+use procfs::process::{MountInfo, MountOptFields, Process};
 use rustix::{fd::AsFd, fs::CWD, mount::*};
 
 use crate::defs::{DISABLE_FILE_NAME, KSU_OVERLAY_SOURCE, SKIP_MOUNT_FILE_NAME, SYSTEM_RW_DIR};
+
+/// Whether `point` was already in a shared peer group in the pre-overlay
+/// mount table, as reported by `/proc/self/mountinfo`.
+///
+/// Android marks most of the system partitions as `shared` so that mount
+/// propagation keeps working across cloned/isolated mount namespaces (work
+/// profiles, isolated processes, etc). A freshly created mount (overlay or
+/// bind) always starts out `private` regardless of what used to be at that
+/// mountpoint, so replacing a shared mountpoint with our overlay silently
+/// drops it out of its peer group. That is externally visible (and exactly
+/// what root-detection "missing master ID" heuristics look for), so we
+/// restore `shared` propagation on the new mount whenever the stock one had
+/// it (see `restore_propagation`).
+fn mount_was_shared(mounts: &[MountInfo], point: &str) -> bool {
+    mounts.iter().any(|m| {
+        m.mount_point == Path::new(point)
+            && m.opt_fields
+                .iter()
+                .any(|f| matches!(f, MountOptFields::Shared(_)))
+    })
+}
+
+/// Re-mark `point` as a `shared` mountpoint after we have replaced it with
+/// an overlay/bind mount, if (and only if) the stock mount it replaced was
+/// shared. This can't rejoin the exact original peer group (that ID is gone
+/// once the stock mount is covered), but it gives the new mount a fresh
+/// peer group of its own, which is what every other heuristic that just
+/// checks "does this mountpoint have a master/shared id" is looking for.
+fn restore_propagation(point: &str, was_shared: bool) {
+    if !was_shared {
+        return;
+    }
+    if let Err(e) = mount_change(point, MountPropagationFlags::SHARED) {
+        warn!("failed to restore shared propagation on {point}: {e}");
+    }
+}
 
 pub fn mount_overlayfs(
     lower_dirs: &[String],
@@ -103,12 +139,15 @@ fn mount_overlay_child(
     relative: &String,
     module_roots: &Vec<String>,
     stock_root: &String,
+    was_shared: bool,
 ) -> Result<()> {
     if !module_roots
         .iter()
         .any(|lower| Path::new(&format!("{lower}{relative}")).exists())
     {
-        return bind_mount(stock_root, mount_point);
+        bind_mount(stock_root, mount_point)?;
+        restore_propagation(mount_point, was_shared);
+        return Ok(());
     }
     if !Path::new(&stock_root).is_dir() {
         return Ok(());
@@ -132,6 +171,7 @@ fn mount_overlay_child(
         warn!("failed: {e:#}, fallback to bind mount");
         bind_mount(stock_root, mount_point)?;
     }
+    restore_propagation(mount_point, was_shared);
     Ok(())
 }
 
@@ -160,8 +200,13 @@ pub fn mount_overlay(
     mount_seq.sort();
     mount_seq.dedup();
 
+    // Snapshot propagation state before the root mount replaces everything
+    // under it; the stock mountinfo entries disappear once we overlay them.
+    let root_was_shared = mount_was_shared(&mounts.0, root);
+
     mount_overlayfs(module_roots, root, upperdir, workdir, root)
         .with_context(|| "mount overlayfs for root failed")?;
+    restore_propagation(root, root_was_shared);
     for mount_point in mount_seq.iter() {
         let Some(mount_point) = mount_point else {
             continue;
@@ -171,7 +216,14 @@ pub fn mount_overlay(
         if !Path::new(&stock_root).exists() {
             continue;
         }
-        if let Err(e) = mount_overlay_child(mount_point, &relative, module_roots, &stock_root) {
+        let was_shared = mount_was_shared(&mounts.0, mount_point);
+        if let Err(e) = mount_overlay_child(
+            mount_point,
+            &relative,
+            module_roots,
+            &stock_root,
+            was_shared,
+        ) {
             warn!("failed to mount overlay for child {mount_point}: {e:#}, revert");
             umount_dir(root).with_context(|| format!("failed to revert {root}"))?;
             bail!(e);
