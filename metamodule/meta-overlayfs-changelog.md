@@ -1,3 +1,8 @@
+# v1.4.2 Changelog
+
+Fixes
+- Mountpoints that were `shared` before being overlaid (`system`, `vendor`, `product`, etc.) are now re-marked `shared` after mounting the module overlay. A freshly created mount always starts out `private`, so replacing a shared stock mountpoint with our overlay was silently dropping it out of its peer group system-wide — visible to any app (rooted or not) as a mount propagation / "missing master ID" gap, which is exactly what some root-detection heuristics look for. Mountpoints that weren't shared to begin with are left untouched.
+
 # v1.4.1 Changelog
 
 - No functional changes. The module author is now Tsukiinome, and the tag, source code and release zip are built from the same commit.

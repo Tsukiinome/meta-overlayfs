@@ -1,7 +1,7 @@
 id=meta-overlayfs
 metamodule=1
 name=OverlayFS MetaModule
-version=1.4.1
-versionCode=14010
+version=1.4.2
+versionCode=14020
 author=Tsukiinome
 description=OverlayFS metamodule for KernelSU/KowSU
